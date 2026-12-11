@@ -1,7 +1,8 @@
 """
-The waterfall engine (bars of stacked deltas between scenarios) and the decomposition
-waterfall that splits the difference between a reference and a combined scenario into a
-climate action and an internalization step.
+The waterfall engine (bars of stacked deltas between scenarios), the decomposition waterfall that
+splits the difference between a reference and a combined scenario into a climate action and an
+internalization step, and the waterfalls that compare single scenarios to one reference run, one
+bar of their absolute difference to it rather than one step of a chain.
 """
 
 import matplotlib.colors as mcolors
@@ -14,6 +15,7 @@ from matplotlib.patches import Patch
 from matplotlib.ticker import NullLocator
 
 from plotlib.var_colors import variable_cmap
+import plot_specs as specs
 
 # room left on both sides between the bars and the lines connecting them
 CONN_GAP = 0.01
@@ -21,6 +23,13 @@ CONN_GAP = 0.01
 # size of the two-panel decomposition waterfall figure, whose bars need more height than the
 # legends below them
 WATERFALL_FIGSIZE = (11, 6.2)
+
+# size of the figures that compare single scenarios to the reference run, whose panels are stacked
+# vertically and each carry the y limits and label of their own unit
+DIFFERENCE_FIGSIZE = (7.4, 7.6)
+
+# room kept below a panel for the legend hung there, and between that legend and the panel below
+DIFFERENCE_LEGEND_GAP = 0.14
 
 
 class _BelowLevel(mtransforms.Transform):
@@ -621,5 +630,194 @@ def waterfall_with_decomposition(
     handles = [Patch(color=var_cmap[v], label=short_variable_label(variable_dict[v])) for v in vars]
     if add_legend:
         fig.legend(handles=handles, loc="center left", ncols=1, bbox_to_anchor=(1.02, 0.5))
+
+    return fig
+
+
+def scenario_difference_data(data, variable_dict, scenarios, refscen, year, base_year,
+                             region="World"):
+    """
+    The values of the variables the difference waterfalls stack, in one row per bar: the reference
+    scenario in the plot year, which every difference is measured from and which is not drawn, then
+    that scenario in the base year and then each of `scenarios` in the plot year. The rows are named
+    by `plot_specs.difference_bar_row`, so that the reference scenario can be given for two years.
+
+    Parameters:
+    data (DataFrame, list): The collected scenario data, or the several datasets the compared
+        scenarios are collected in, e.g. the headline runs together with their without-interventions
+        twins (see collect_data.py).
+    variable_dict (list, dict): The variables stacked into one bar, as the waterfall plots name
+        them.
+    scenarios (list): The scenarios to draw as bars after the reference one, in that order.
+    refscen (str): The scenario every difference is measured from.
+    year (int): The year of the reference row and of every bar but the first.
+    base_year (int): The year of the first bar.
+    region (str): The region to plot. Default "World".
+
+    Returns:
+    tuple: The per-variable values with one row per bar and the reference row, and the name of the
+        row the differences are measured from.
+    """
+    frames = data if isinstance(data, (list, tuple)) else [data]
+    data = frames[0] if len(frames) == 1 else pd.concat(frames, axis=1)
+
+    variable_dict, vars, _, _ = variable_cmap(variable_dict)
+    sel = data.loc[pd.IndexSlice[vars, region, :], :]
+    # a missing variable would only surface later as a KeyError for one of the scenarios, which
+    # says nothing about the variable that is missing from the cache
+    missing = [var for var in vars if var not in set(sel.index.get_level_values("Variable"))]
+    if missing:
+        raise KeyError(
+            "these variables are not in the collected data, add them to"
+            f" plot_specs.ALL_PLOT_VARIABLES and re-run collect_data.py --force: {missing}")
+
+    pivot = sel.melt(ignore_index=False).reset_index().pivot(
+        index=["Scenario", "Year"], columns="Variable", values="value"
+    ).reindex(columns=vars)
+
+    rows = [(refscen, year), (refscen, base_year), *[(scen, year) for scen in scenarios]]
+
+    return (pivot.loc[rows, :].set_axis([specs.difference_bar_row(*row) for row in rows]),
+            specs.difference_bar_row(refscen, year))
+
+
+def difference_bar_label(row):
+    """
+    The x tick label of a difference bar: the scenario named by the row and the year it is drawn for
+    on separate lines, since one column of bars is narrower than the names of two bars side by side.
+    A name as long as NPi+Internalization is broken after its "+", being wider than its own bar.
+    """
+    name, year = row.rsplit(" (", 1)
+    label = name.replace("+Internalization", "+\nInternalization")
+
+    return f"{label}\n({year.rstrip(')')})"
+
+
+def _hang_panel_legends(fig, axes, handles, labels, ncols, gap=DIFFERENCE_LEGEND_GAP, size=8):
+    """
+    Hangs one legend below each of the vertically stacked panels, `gap` inches below the lowest ink
+    of the panel it belongs to, and grows the space between the panels until every legend clears the
+    panel below it.
+
+    The legends are anchored in figure coordinates rather than to their own axes: an axes legend
+    hangs at a fraction of the panel's height, so growing the space between two panels carries its
+    legend back into the x tick labels it was placed below.
+    """
+    pad = gap * fig.dpi
+    for _ in range(10):
+        for leg in list(fig.legends):
+            leg.remove()
+        fig.canvas.draw()
+        renderer = fig.canvas.get_renderer()
+        canvas = fig.get_size_inches() * fig.dpi
+        for ax, h, l in zip(axes, handles, labels):
+            box = ax.get_tightbbox(renderer)
+            fig.legend(h, l, loc="upper center", ncols=ncols, prop={"size": size},
+                       bbox_to_anchor=((box.x0 + box.x1) / 2 / canvas[0],
+                                       (box.y0 - pad) / canvas[1]))
+        fig.canvas.draw()
+        renderer = fig.canvas.get_renderer()
+        # the legend of a panel has to clear the title of the panel below it, which its tight
+        # bounding box reaches
+        below = [ax.get_tightbbox(renderer) for ax in axes[1:]]
+        over = [leg.get_window_extent(renderer) for leg in fig.legends[:len(below)]]
+        need = max([b.y1 + pad - a.y0 for a, b in zip(over, below)] + [0.0])
+        if need <= 0.5:
+            return
+        panel_height = np.mean([ax.get_window_extent(renderer).height for ax in axes])
+        fig.subplots_adjust(hspace=fig.subplotpars.hspace + need / panel_height)
+
+
+def reference_difference_bars(
+    panels, cmap, reference, labels=None, figsize=DIFFERENCE_FIGSIZE, legend_ncols=3,
+    barwidth=0.7, wrap=20,
+):
+    """
+    Draws the waterfalls that compare single scenarios to one reference run rather than chaining the
+    differences between them: one panel per entry of `panels`, stacked vertically, each with one bar
+    per row of its data after the reference row, of the difference of that row to the reference in
+    the units the panel is given in. The bars stand on zero, which is where the reference is, and
+    are stacked by segment, so a segment larger than the reference's rises above that line and a
+    smaller one falls below it, and the bar as a whole is the difference rather than one step of a
+    chain - which is what lets the scenarios be shown in any order. The reference row is not drawn:
+    it is the zero the bars are measured from.
+
+    Parameters:
+    panels (list): One dict per panel, with its "title", its "ylabel" and its "data", whose rows are
+        the reference row followed by the bars in the order they are drawn; "conv_factor" converts
+        the values to the unit of the label. Default 1.0.
+    cmap (dict): Colour of each stack segment. A segment a panel does not carry is left out of that
+        panel and of the legend hung below it.
+    reference (str): The row every difference is measured from, given by the name its panel's data
+        has for it.
+    labels (dict): Legend label of each stack segment. Default None: the name it has in cmap.
+    figsize (tuple): Size of the figure in inches. Default DIFFERENCE_FIGSIZE.
+    legend_ncols (int): Columns of the legends hung below the panels. Default 3.
+    barwidth (float): Width of a bar in row units. Default 0.7.
+    wrap (int): Width a legend label is wrapped at. Default 20.
+
+    Returns:
+    Figure: The figure with one panel per entry of `panels`.
+    """
+    fig, axes = plt.subplots(len(panels), 1, figsize=figsize, squeeze=False)
+    axes = axes[:, 0]
+    fig.subplots_adjust(left=0.13, right=0.98, top=0.96, bottom=0.04, hspace=0.2)
+
+    handles, legend_labels = [], []
+    for ax, panel in zip(axes, panels):
+        ax.set_axisbelow(True)
+        title, data = panel["title"], panel["data"]
+        if reference not in set(data.index):
+            raise KeyError(
+                f"No row {reference} in the panel {title}. Are all scenarios of the waterfall in"
+                " the dataset it is drawn from?")
+        bars = [row for row in data.index if row != reference]
+        sel = data.loc[[reference, *bars], :].dropna(axis="columns", how="all")
+
+        # of every bar the difference of each segment from the reference, so that the segments of a
+        # bar add up to the difference its label gives. The reference has to be taken as a row, not
+        # as a one-row frame: as a frame it would be aligned on the row labels, which the bars do
+        # not carry, and the differences would all come out empty. A midpoint the LCA reports for
+        # one of the runs but not the other counts for nothing on the missing side, as it does in
+        # the endpoint totals, which likewise add up the midpoints skipping the ones that are absent
+        display = ((sel.iloc[1:, :] - sel.iloc[0, :]) * panel.get("conv_factor", 1.0)).fillna(0.0)
+        display = display[[c for c in cmap if c in display.columns]]
+        waterfall_barplot_helper(display, ax, cmap, barwidth, bottoms=np.zeros(len(display)))
+        # the level every difference bar is drawn from, which its own segments cross on both sides
+        ax.axhline(0, color="black", linewidth=1.2, zorder=2)
+
+        tops = display.clip(lower=0).sum(axis=1).to_numpy()
+        unders = display.clip(upper=0).sum(axis=1).to_numpy()
+        for j, net in enumerate(display.sum(axis=1).to_numpy()):
+            # the label goes beyond the end the bar reaches in the direction of its net change,
+            # which a bar of segments of both signs overhangs on both sides
+            y, va, dy = ((float(unders[j]), "top", -2) if net < 0
+                         else (float(tops[j]), "bottom", 2))
+            ax.annotate(f"{net:+.1f}", xy=(j, y), xytext=(0, dy), textcoords="offset points",
+                        ha="center", va=va, fontsize=8)
+
+        ax.set_xticks(range(len(bars)), [difference_bar_label(row) for row in bars], rotation=0)
+        ax.tick_params(axis="x", labelsize=8)
+        ax.set_title(title)
+        ax.set_ylabel(panel["ylabel"])
+
+        low, high = min(0.0, float(unders.min())), max(0.0, float(tops.max()))
+        # a panel whose bars all stand exactly on the reference has no span of its own, which no
+        # axis can be scaled to; give it the zero line and some room around it
+        span = high - low or max(abs(high), 1.0)
+        ax.set_ylim(low - 0.06 * span, high + 0.10 * span)
+
+        h, l = [], []
+        for seg, color in cmap.items():
+            if seg in sel.columns:
+                h.append(Patch(color=color))
+                # only labels that do carry spaces are broken, the sector-carrier labels of the
+                # energy panels would be cut apart at the "|" otherwise
+                l.append(textwrap.fill(labels.get(seg, seg) if labels else seg, width=wrap,
+                                       break_long_words=False, break_on_hyphens=False))
+        handles.append(h)
+        legend_labels.append(l)
+
+    _hang_panel_legends(fig, axes, handles, legend_labels, legend_ncols)
 
     return fig

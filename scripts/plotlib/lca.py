@@ -172,17 +172,63 @@ def midpoint_totals(impacts, endpoint):
     return pdata, mp_vars
 
 
-def aggregate_midpoints(impacts_year):
+def aggregate_midpoints(impacts_year, exclude=("climate change",)):
     """
-    Midpoint impacts per scenario and endpoint, leaving out the climate change midpoint of the LCA
-    output, which the waterfalls that show climate change take from the model emissions instead
-    (see climate_impact_midpoints).
+    Midpoint impacts per scenario and endpoint, leaving out the midpoint categories named in
+    `exclude` - by default the climate change one of the LCA output, which the waterfalls that show
+    climate change take from the model emissions instead (see climate_impact_midpoints) and which the
+    endpoints are characterized from, so only the waterfalls of the non-climate impacts drop it.
     """
     pdata = impacts_year.groupby(
         ["Scenario", "endpoint", "midpoint"]
     )["Value"].sum().unstack("midpoint")
 
-    return pdata.drop(columns="climate change")
+    return pdata.drop(columns=list(exclude))
+
+
+def difference_impact_data(impacts, scenarios, refscen, year, base_year, extra_impacts=None):
+    """
+    The midpoint impacts of the scenarios the difference waterfalls compare, per endpoint, in the
+    Scenario/endpoint layout those waterfalls select their panels from, with one row per bar: the
+    reference scenario in the plot year, which every difference is measured from and which is not
+    drawn, then that scenario in the base year and then each of `scenarios` in the plot year. The
+    rows are named by `plot_specs.difference_bar_row`, so that the reference scenario can be given
+    for two years.
+
+    The endpoints are plotted as the aggregated impacts that characterize them, so the climate
+    change one is not dropped as it is by the waterfalls that decompose the non-climate impacts
+    alone. Where the model output of the compared runs was collected it comes from there, as it
+    does for endpoint_totals_with_climate, whose composition this reproduces.
+
+    Parameters:
+    impacts (DataFrame): Impact data of all runs, including the without-interventions twins.
+    scenarios (list): The scenarios to draw as bars after the reference one, in that order.
+    refscen (str): The scenario every difference is measured from.
+    year (int): The year of the reference row and of every bar but the first.
+    base_year (int): The year of the first bar.
+    extra_impacts (DataFrame): Climate change contributions of the compared scenarios as returned by
+        all_runs_climate_impacts, in the names this plot uses for them. Default None: keep the
+        climate change midpoint of the LCA output.
+
+    Returns:
+    tuple: The midpoint impacts with one row per bar and the reference row, a second index level
+        naming the endpoint and one column per midpoint, and the name of the row the differences are
+        measured from.
+    """
+    rows = [(refscen, year), (refscen, base_year), *[(scen, year) for scen in scenarios]]
+    parts = []
+    for scen, shown in rows:
+        sel = impacts.loc[(impacts["Scenario"] == scen) & (impacts["Year"] == shown), :]
+        if sel.empty:
+            raise ValueError(f"No aggregated impacts found for {scen} in {shown}.")
+        pdata = aggregate_midpoints(sel, exclude=("climate change",) if extra_impacts is not None
+                                    else ())
+        if extra_impacts is not None:
+            pdata = add_midpoint_contributions(
+                pdata, extra_impacts.loc[extra_impacts["Scenario"] == scen, :], shown)
+        parts.append(pdata.rename(index={scen: specs.difference_bar_row(scen, shown)}))
+
+    return pd.concat(parts), specs.difference_bar_row(refscen, year)
 
 
 def waterfall_scenario_renames(climate_label, combined_scenario):

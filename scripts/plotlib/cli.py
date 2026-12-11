@@ -104,6 +104,56 @@ def fit_bottom(fig, gap=BOTTOM_GAP):
     fig.canvas.draw()
 
 
+def fit_top(fig, gap=HUG_GAP):
+    """
+    Grows the canvas at the top until the figure's suptitle stands `gap` above the panels, which
+    the short figures of a single row or two need: Figure keeps the title at a fixed fraction of
+    the canvas height, so a low figure runs its title into the panels it names.
+
+    The panels, the y label and the legends keep their height above the bottom of the canvas, only
+    the title rises with the canvas it sits in, so nothing that was hung on the panels has to be
+    placed again. Its own position being fractional, the title rises by a hundredth less than the
+    canvas grows, which is well below the rounding of the gap it is placed by.
+
+    Parameters:
+    fig (Figure): The figure to lay out.
+    gap (float): Room kept between the title and the panels, in inches. Default HUG_GAP.
+    """
+    title = fig._suptitle
+    if title is None or not title.get_visible():
+        return
+    fig.canvas.draw()
+    renderer = fig.canvas.get_renderer()
+    tops = [b.y1 for b in (ax.get_tightbbox(renderer) for ax in fig.axes if ax.get_visible())
+            if b is not None and b.width > 0 and b.height > 0]
+    if not tops:
+        return
+    deficit = (max(tops) + gap * fig.dpi - title.get_window_extent(renderer).y0) / fig.dpi
+    if deficit <= 0.5 / fig.dpi:
+        return
+
+    old = fig.get_figheight()
+    new = old + deficit
+    panels = [(ax, ax.get_position().bounds) for ax in fig.axes]
+    labels = [(text, text.get_position()) for text in fig.texts if text is not title]
+    anchors = []
+    for leg in fig.legends:
+        anchor = leg.get_bbox_to_anchor()
+        if anchor is not None:
+            (x0, y0), (x1, y1) = anchor.get_points() / fig.dpi
+            anchors.append((leg, (x0, y0, x1 - x0, y1 - y0)))
+
+    fig.set_size_inches(fig.get_figwidth(), new, forward=True)
+    for ax, (left, bottom, panel_width, panel_height) in panels:
+        ax.set_position([left, bottom * old / new, panel_width, panel_height * old / new])
+    for text, (x, y) in labels:
+        text.set_position((x, y * old / new))
+    for leg, (left, bottom, anchor_width, anchor_height) in anchors:
+        leg.set_bbox_to_anchor((left / fig.get_figwidth(), bottom / new,
+                                anchor_width / fig.get_figwidth(), anchor_height / new))
+    fig.canvas.draw()
+
+
 def fit_left(fig, gap=BOTTOM_GAP):
     """
     Moves everything the figure draws to the right until its leftmost ink sits `gap` from the left

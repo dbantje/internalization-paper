@@ -176,6 +176,42 @@ def order_scenarios(scenarios):
 # token used for each climate action scenario in the file names of the impact waterfalls
 CLIMATE_FILE_TOKENS = {"2°C": "2C", "1.5°C": "1p5C"}
 
+# the bars of the waterfalls that compare single scenarios to the reference run of the plot year
+# (see plots/main/energy_difference_waterfall.py), per climate action family and dataset: the energy
+# panels show the runs whose model output differs, while the impact panels also show the
+# without-interventions states, the interventions making a difference for the impacts though not for
+# the model output those twins share with their parent
+DIFFERENCE_WATERFALL_BARS = {
+    climate: {
+        "energy": [climate, "NPi+Internalization", combined],
+        "impacts": [f"{climate}*", "NPi+Internalization*", "NPi", combined],
+    }
+    for climate, combined in CLIMATE_COMBINATIONS
+}
+
+# the scenario the difference waterfalls measure their bars from, shown for the base year as the
+# first bar and for the plot year as the zero the bars are drawn from
+DIFFERENCE_WATERFALL_REFERENCE = "NPi*"
+
+
+def difference_bar_row(scenario, year):
+    """
+    The name of the row, and of the bar, that `scenario` reaches in `year` in the data of the
+    difference waterfalls. Naming the rows by scenario and year lets one scenario appear twice, once
+    for the year the differences are measured from and once for the base year.
+    """
+    return f"{scenario} ({year})"
+
+
+# the unit the difference to the reference run is shown in for each endpoint of the impact
+# waterfalls: the midpoints of an endpoint are summed in DALY and species-years, which the labels
+# bring to millions and thousands, the factors being the ones the endpoint lines use
+DIFFERENCE_WATERFALL_UNITS = {
+    "human health": {"unit": "million DALY / yr", "conv_factor": 1e-6},
+    "ecosystem quality": {"unit": "species loss (thousands)", "conv_factor": 1e-3},
+}
+
+
 # the three ReCiPe 2016 endpoints, in the order the plots use them
 ENDPOINTS = ["human health", "ecosystem quality", "natural resources"]
 

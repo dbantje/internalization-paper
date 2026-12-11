@@ -11,12 +11,17 @@ import pandas as pd
 from matplotlib.patches import Patch, Rectangle
 
 import plot_specs as specs
+from plotlib.cli import fit_top
 from plotlib.var_colors import variable_cmap, variable_legend_handles
 from utils import fainten, get_colormap_and_labels, two_dimensions_bar_chart
 
 # room kept below the panels for a legend hung under a row of panels that carries no x tick labels
 # of its own, which the other grids get from the labels drawn under their last panel
 BAR_CLEARANCE = 0.15
+
+# clearance kept between the numbers written under the bars of the cumulative change grid and the
+# names of the bars hung under them, in points
+NAME_GAP = 4.0
 
 
 def barplots(data, variable_dict, scenarios, region="World", years=[2030, 2040, 2050, 2060]):
@@ -347,7 +352,8 @@ def internalization_reduction_grid_plot(ctx, ylabel=None, title=None,
 
 
 def cumulative_change_grid(data, groups, refscen="NPi", bars=None, bar_groups=None,
-                           years=None, hatch=None, region="World", n_cols=4):
+                           years=None, hatch=None, region="World", n_cols=4, legend_ncols=None,
+                           deltas_below=False, label_panel=None):
     """
     Plots the cumulative difference of every variable to a reference scenario as a grid of
     grouped bar plots, one panel per variable, without a time dimension: the variable is first
@@ -370,6 +376,13 @@ def cumulative_change_grid(data, groups, refscen="NPi", bars=None, bar_groups=No
     hatch (str): Hatch pattern of the internalization variants' bars. Default specs.CUMSUM_HATCH.
     region (str): The region to plot. Default "World".
     n_cols (int): Number of panel columns. Default 4.
+    legend_ncols (int): Number of columns of the legend. Default None: one column per bar, which
+    the narrow grids of a single block cannot fit under their panels.
+    deltas_below (bool): Whether the change through internalization is written under its bar and
+    the zero line becomes the top of every panel. Default False: on the free side of the zero line,
+    which a grid whose bars rise above that line needs.
+    label_panel (str): Title of the panel that carries the vertical names of the bars. Default
+    None: the first panel, whose bars are the shortest in the whole grid.
     """
     bars = specs.CUMSUM_BARS if bars is None else list(bars)
     bar_groups = specs.CUMSUM_BAR_GROUPS if bar_groups is None else bar_groups
@@ -429,25 +442,78 @@ def cumulative_change_grid(data, groups, refscen="NPi", bars=None, bar_groups=No
         ax.set_title(title, fontsize=9)
 
         # the change through internalization within every sequence, as a plain number in the
-        # sequence's color, centered on the hatched bar and put on the free side of the zero
-        # line, so that it never sits inside the bar it belongs to
+        # sequence's color, centered on the hatched bar: either on the free side of the zero line,
+        # so that it never sits inside the bar, or, for a grid read from that line downwards,
+        # under the bar it belongs to
         for group, group_bars in bar_groups.items():
             variant = next(bar for bar in group_bars if bar.endswith("+Internalization"))
-            inside_bar = rel.loc[var, variant]
-            ax.annotate(f"{delta.loc[var, group]:+.1f}", xy=(slots[variant], 0),
-                        xytext=(0, 4 if inside_bar < 0 else -4), textcoords="offset points",
-                        ha="center", va="bottom" if inside_bar < 0 else "top",
+            value = rel.loc[var, variant]
+            xy, dy, va = ((slots[variant], min(value, 0)), -3, "top") if deltas_below else \
+                ((slots[variant], 0), (4 if value < 0 else -4),
+                 "bottom" if value < 0 else "top")
+            ax.annotate(f"{delta.loc[var, group]:+.1f}", xy=xy, xytext=(0, dy),
+                        textcoords="offset points", ha="center", va=va,
                         fontsize=8, color=specs.SCEN_CMAP[group])
 
-    # the bars are named only once, in the first panel, where the smallest values leave the
-    # lower part of the shared axis free for the vertical labels under the bars
-    first_ax, first_var = axes[0], panels[0][2]
-    under = (rel.loc[first_var].min()
-             - 0.04 * (rel.max(axis=1).max() - rel.min(axis=1).min()))
-    for bar, x in slot_list:
-        first_ax.annotate(bar.replace("+Internalization", "+I"), xy=(x, under),
-                          xytext=(0, -3), textcoords="offset points", rotation=90,
-                          ha="center", va="top", fontsize=8)
+    # the panel that names the bars, which is the first one unless the grid says otherwise: the
+    # shared axis leaves the space under its bars free for the vertical names, so a grid asks for
+    # the panel whose bars stop high enough to leave room for what hangs under them
+    index = 0 if label_panel is None else next(
+        (i for i, (_, panel_title, _) in enumerate(panels) if panel_title == label_panel), -1)
+    if index < 0:
+        raise ValueError(f"No panel titled {label_panel!r} in the grid of "
+                         f"{', '.join(f'{t!r}' for _, t, _ in panels)}.")
+    label_ax, label_var = axes[index], panels[index][2]
+    span = rel.max(axis=1).max() - rel.min(axis=1).min()
+
+    if deltas_below:
+        # the whole grid is read from the zero line down, so that line is the top of every panel -
+        # unless a bar rises above it, which stays visible - and its bottom is grown until the
+        # numbers under the bars and the names under those numbers all sit inside, the way
+        # _fit_label_room does for the labels of the line plots: the room is measured in points
+        # while the limit it needs is in data units
+        lo, hi = rel.values.min(), rel.values.max()
+        top = 0.0 if hi <= 0.01 * span else hi + 0.04 * span
+        for ax in axes:
+            ax.set_ylim(lo - 0.05 * span, top)
+
+    def name_bars(under):
+        """The vertical names of the bars, hung below the level `under` of the panel that carries
+        them, which the numbers below the bars occupy once the grid writes them there."""
+        for text in name_texts:
+            text.remove()
+        return [label_ax.annotate(bar.replace("+Internalization", "+I"), xy=(x, under),
+                                  xytext=(0, -3), textcoords="offset points", rotation=90,
+                                  ha="center", va="top", fontsize=8) for bar, x in slot_list]
+
+    name_texts = []
+    for _ in range(6 if deltas_below else 1):
+        if deltas_below:
+            # the level the names hang from, below the lowest number of their panel, measured on
+            # the axis as it stands in this pass
+            fig.canvas.draw()
+            renderer = fig.canvas.get_renderer()
+            lowest = min(text.get_window_extent(renderer).y0 for text in label_ax.texts
+                         if text.get_text() and text not in name_texts)
+            under = label_ax.transData.inverted().transform(
+                (0, lowest - NAME_GAP * fig.dpi / 72))[1]
+        else:
+            under = rel.loc[label_var].min() - 0.04 * span
+        name_texts = name_bars(under)
+        if not deltas_below:
+            break
+
+        fig.canvas.draw()
+        renderer = fig.canvas.get_renderer()
+        height = label_ax.get_window_extent(renderer).height
+        # how far the lowest thing any panel writes reaches past the bottom of ITS OWN frame
+        over = max(ax.get_window_extent(renderer).y0 - text.get_window_extent(renderer).y0
+                   for ax in axes[:len(panels)] for text in ax.texts if text.get_text())
+        if over <= -2 * fig.dpi / 72:  # everything sits at least two points above the frame
+            break
+        bottom, limit = axes[0].get_ylim()
+        for ax in axes:
+            ax.set_ylim(bottom - over * (limit - bottom) / height, limit)
 
     for ax in axes[len(panels):]:
         ax.axis("off")
@@ -463,14 +529,16 @@ def cumulative_change_grid(data, groups, refscen="NPi", bars=None, bar_groups=No
     positions = [ax.get_position() for ax in bottom]
     x_center = (min(p.x0 for p in positions) + max(p.x1 for p in positions)) / 2
     y_top = fig.transFigure.inverted().transform((0, label_bottom - BAR_CLEARANCE * fig.dpi))[1]
-    fig.legend(handles=handles, loc="upper center", ncols=len(bars),
-               bbox_to_anchor=(x_center, y_top))
+    fig.legend(handles=handles, loc="upper center", ncols=len(bars) if legend_ncols is None
+               else legend_ncols, bbox_to_anchor=(x_center, y_top))
 
     return fig
 
 
 def cumulative_change_grid_plot(ctx, groups=None, ylabel=None, title=None,
-                                filename_prefix="cumulative_change_vs_NPi"):
+                                filename_prefix="cumulative_change_vs_NPi", n_cols=4,
+                                legend_ncols=None, deltas_below=False, label_panel=None,
+                                title_fontsize=None, align_left=False):
     """
     Saves the grid of cumulative differences to the reference scenario.
 
@@ -480,13 +548,31 @@ def cumulative_change_grid_plot(ctx, groups=None, ylabel=None, title=None,
     ylabel (str): The shared y-axis label.
     title (str): The figure title.
     filename_prefix (str): The plot is saved as <prefix>_<version>.png.
+    n_cols (int): Number of panel columns. Default 4, the width of the whole grid.
+    legend_ncols (int): Columns of the legend, which must not reach past the panels. Default None:
+    one per bar, which only the whole grid is wide enough for.
+    deltas_below (bool): Whether the numbers of the change through internalization stand under
+    their bars and the zero line is the top of every panel. Default False, see
+    cumulative_change_grid.
+    label_panel (str): Title of the panel that carries the names of the bars. Default None: the
+    first panel.
+    title_fontsize (float): Font size of the title. Default None: the figure default, which the
+    narrower grids of one block need to shrink to keep the title inside the panels.
+    align_left (bool): Whether to start the contents at the pad of the crop, so that the legend is
+    drawn where it was hung (see plotlib.cli.fit_left). Default False.
     """
     groups = specs.INTERNALIZATION_REDUCTION_GROUPS if groups is None else groups
 
     print(f"Generating {filename_prefix} cumulative change grid...")
-    fig = cumulative_change_grid(ctx.scenarios, groups)
+    fig = cumulative_change_grid(ctx.scenarios, groups, n_cols=n_cols, legend_ncols=legend_ncols,
+                                 deltas_below=deltas_below, label_panel=label_panel)
     label = fig.supylabel(ylabel)
-    fig.suptitle(title)
+    # Figure.suptitle reads an explicitly passed fontsize=None as "the body font", not as "the
+    # title font", so the option may only be handed over when it was set
+    fig.suptitle(title, **({} if title_fontsize is None else {"fontsize": title_fontsize}))
+    # a block of the grid is much shorter than the whole of it, and Figure holds its title at a
+    # fixed fraction of the canvas height, so the title of a narrow grid runs into the panels
+    fit_top(fig)
 
     # center the label on the panels and pull it to just left of the y tick labels instead of
     # the far left margin the figure default would use
@@ -500,7 +586,7 @@ def cumulative_change_grid_plot(ctx, groups=None, ylabel=None, title=None,
     shift = (x_ticks - 4) - label.get_window_extent(renderer).x1
     label.set_position((label.get_position()[0] + shift / fig.bbox.width, (y0 + y1) / 2))
 
-    ctx.save(fig, f"{filename_prefix}_{ctx.version}.png")
+    ctx.save(fig, f"{filename_prefix}_{ctx.version}.png", align_left=align_left)
 
 
 def _sector_difference_figure(data, sector_vars, pairs, title, region, years, n_cols=3):
@@ -701,18 +787,10 @@ def difference_detail_plot(data, sector_vars, refscen, detail_scen, region="Worl
                for k in specs.CARRIER_ORDER if k in used_keys]
 
     if title is not None:
-        # the panels are lowered until the title clears their own titles by legend_gap, the tight
-        # crop then adds the room the title needs above the canvas
-        suptitle = fig.suptitle(title)
-        fig.canvas.draw()
-        renderer = fig.canvas.get_renderer()
-        size = fig.get_size_inches() * fig.dpi
-        top_row = max(ax.get_tightbbox(renderer).y1 for ax in panel_grid[0])
-        below = suptitle.get_window_extent(renderer).y0
-        if below - top_row < legend_gap * fig.dpi:
-            shift = (legend_gap * fig.dpi + top_row - below) / size[1]
-            for ax in panel_grid.ravel():
-                ax.set_position(ax.get_position().translated(0, -shift))
+        # the room the title needs above the panels, which a figure as short as one row of them
+        # does not have by itself, the tight crop then adds the room it needs above the canvas
+        fig.suptitle(title)
+        fit_top(fig, gap=legend_gap)
 
     if ylabel is not None:
         # the common label of all panels, which hug_panels pulls to just left of their tick labels

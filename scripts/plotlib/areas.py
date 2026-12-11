@@ -8,7 +8,7 @@ import pandas as pd
 from plotlib.var_colors import variable_cmap, variable_legend_handles
 
 
-def area_plot(data, variable_dict, region="World", tmax=2060, col_wrap=2):
+def area_plot(data, variable_dict, region="World", tmax=2060, col_wrap=2, figsize=None):
     """
     Plots the area plots for different variables over time.
 
@@ -16,8 +16,10 @@ def area_plot(data, variable_dict, region="World", tmax=2060, col_wrap=2):
     data (DataFrame): A DataFrame containing the scenario data with columns for Variable, Region, Year, and Scenario values.
     variable_dict (list, dict): A dictionary mapping variable names to their corresponding labels for plotting.
     region (str): The region to plot. Default is "World".
-    tmax (int): The maximum year to plot. Default is 2100.
+    tmax (int): The maximum year to plot. Default is 2060.
     col_wrap (int): The number of columns to wrap the subplots. Default is 2.
+    figsize (tuple): Size of the figure in inches. Default (12, 4 * rows), which suits the whole
+    grid of scenarios; a single panel of a talk takes a smaller one.
     """
     # Filter data for the specified year range
     data_filtered = data[data.index.get_level_values("Year") <= tmax]
@@ -29,7 +31,9 @@ def area_plot(data, variable_dict, region="World", tmax=2060, col_wrap=2):
     n_rows = len(scenarios) // col_wrap
     if len(scenarios) % col_wrap != 0:
         n_rows += 1
-    fig, axes = plt.subplots(n_rows, col_wrap, figsize=(12, 4 * n_rows), sharex=True, sharey=True)
+    # squeeze=False keeps a single panel an array, which the flatten below and axes[i] need
+    fig, axes = plt.subplots(n_rows, col_wrap, figsize=figsize or (12, 4 * n_rows),
+                             sharex=True, sharey=True, squeeze=False)
     axes = axes.flatten()
 
     for i, scen in enumerate(scenarios):
